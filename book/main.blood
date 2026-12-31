@@ -1,0 +1,151 @@
+namespace book
+
+priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(512u64)
+    b.push_str("Blood-Book v0.1.0 — Compiled notebook for Blood\n\n")
+    b.push_str("Usage:\n")
+    b.push_str("  blood-book new <file.bbook> [title]                  Create a starter notebook\n")
+    b.push_str("  blood-book run <file.bbook> [--no-cache] [--release] Execute all cells (CI/verify)\n")
+    b.push_str("  blood-book export <file.bbook> --to md|html|blood [-o OUT]\n")
+    b.push_str("  blood-book serve <file.bbook> [--port 8888]          Launch localhost web UI\n")
+    b.push_str("  blood-book version                                   Print version\n")
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+pub struct BookRunError {
+    pub msg: str,
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad, BookRunError } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        print_usage()?
+        return
+    }
+    let cmd = args[0u64]
+    if cmd == "version" || cmd == "--version" || cmd == "-v" {
+        std.sys.Stdio.write_out("blood-book 0.1.0\n")?
+        return
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        print_usage()?
+        return
+    }
+    if cmd == "new" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("error: blood-book new <file.bbook> [title]")
+            return
+        }
+        let path = args[1u64]
+        let title = if args.len() >= 3u64 { args[2u64] } else { "Untitled Blood-Book" }
+        let nb = make_starter_notebook(title)
+        save_notebook(path, nb)?
+        std.sys.Stdio.write_out("created $path\n")?
+        return
+    }
+    if cmd == "run" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("error: blood-book run <file.bbook>")
+            return
+        }
+        let path = args[1u64]
+        let no_cache = false
+        let force_rel = false
+        for i in 2u64..args.len() {
+            if args[i] == "--no-cache" { no_cache = true }
+            if args[i] == "--release" { force_rel = true }
+        }
+        let nb = load_notebook(path)?
+        if force_rel { nb.release = true }
+        if no_cache {
+            for i in 0u64..nb.cells.len() { nb.cells[i].prefix_hash = "" }
+        }
+        let work_dir = std.path.parent(path) catch { _ => "." }
+        if nb.cells.len() == 0u64 {
+            std.sys.Stdio.write_out("empty notebook\n")?
+            return
+        }
+        let last = nb.cells.len() - 1u64
+        let res = execute_notebook(nb, last, work_dir)?
+        let ok = res.ok
+        let cached = res.cached
+        let err_s = res.compile_or_run_err.clone()
+        apply_run_result(mut nb, last, res)
+        save_notebook(path, nb)?
+        if !ok {
+            std.sys.Stdio.eprintln("FAILED:\n$err_s")
+            fail BookRunError { msg: "notebook execution failed: $path" }
+        }
+        let tag = if cached { "cached" } else { "executed" }
+        std.sys.Stdio.write_out("ok ($tag): $path (${nb.cells.len()} cells)\n")?
+        for i in 0u64..nb.cells.len() {
+            let c = nb.cells[i]
+            if c.kind == "code" {
+                std.sys.Stdio.write_out("  cell ${i + 1u64}: ${c.elapsed_ms} ms (${c.outputs.len()} outputs)\n")?
+            }
+        }
+        return
+    }
+    if cmd == "export" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("error: blood-book export <file.bbook> --to md|html|blood [-o OUT]")
+            return
+        }
+        let path = args[1u64]
+        let fmt = "md"
+        let out_path = ""
+        let i: u64 = 2u64
+        while i < args.len() {
+            if args[i] == "--to" && i + 1u64 < args.len() {
+                fmt = args[i + 1u64]
+                i = i + 2u64
+                continue
+            }
+            if args[i] == "-o" && i + 1u64 < args.len() {
+                out_path = args[i + 1u64]
+                i = i + 2u64
+                continue
+            }
+            i = i + 1u64
+        }
+        let nb = load_notebook(path)?
+        let rendered = if fmt == "html" {
+            export_html(nb)
+        } else if fmt == "blood" {
+            export_blood_script(nb)
+        } else {
+            export_markdown(nb)
+        }
+        if out_path.len() > 0u64 {
+            std.sys.write_text(out_path, rendered)?
+            std.sys.Stdio.write_out("exported $out_path\n")?
+        } else {
+            std.sys.Stdio.write_out(rendered)?
+        }
+        return
+    }
+    if cmd == "serve" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("error: blood-book serve <file.bbook> [--port 8888]")
+            return
+        }
+        let path = args[1u64]
+        let port: u16 = 8888u16
+        let i: u64 = 2u64
+        while i < args.len() {
+            if args[i] == "--port" && i + 1u64 < args.len() {
+                let p = std.num.parse_u64(args[i + 1u64]) catch { _ => 8888u64 }
+                port = p.to_u16()
+                i = i + 2u64
+                continue
+            }
+            i = i + 1u64
+        }
+        if !(std.sys.Fs.exists(path)?) {
+            save_notebook(path, make_starter_notebook("Blood-Book"))?
+        }
+        serve_notebook(path, port)?
+        return
+    }
+    print_usage()?
+}

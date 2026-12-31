@@ -1,0 +1,64 @@
+{
+  "name": "Blood",
+  "scopeName": "source.blood",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.blood", "match": "//.*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.blood",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.blood", "match": "\\\\.|\\$\\$" },
+            { "name": "variable.other.interpolation.blood", "match": "\\$\\{[^}]+\\}|\\$[A-Za-z_][A-Za-z0-9_]*" }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.blood",
+          "match": "\\b(fn|pub|priv|let|mut|move|view|if|else|is|match|for|in|while|break|continue|return|try|catch|fail|fails|needs|provide|defer|errdefer|struct|enum|trait|impl|namespace|type|const|test|assert|linear|shareable|service|layer|extern|from|requires|where|true|false)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.blood",
+          "match": "\\b(u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|bool|str|Vec|Map|Set|Option|Result|Matrix|MatrixF32|Bytes|ClassifData|RegData)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.blood",
+          "match": "\\b(0x[0-9a-fA-F_]+|[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9_]+)?)(u8|u16|u32|u64|i8|i16|i32|i64|f32|f64)?\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.blood",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    }
+  }
+}

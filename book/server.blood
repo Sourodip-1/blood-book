@@ -1,0 +1,229 @@
+namespace book
+
+@derive(std.Json)
+pub struct RunRequest {
+    pub notebook: Notebook,
+    pub up_to: u64 = 0u64,
+}
+
+@derive(std.Json)
+pub struct RunResponse {
+    pub ok: bool,
+    pub cached: bool,
+    pub err: str,
+    pub notebook: Notebook,
+}
+
+priv fn make_token() -> str needs { std.sys.Env } {
+    let seed: u64 = std.perf.now_ns() ^ 0x5EEDB00Cu64
+    let h = std.hash.mix64(seed)
+    let h2 = std.hash.mix64(h ^ 0xA5A5A5A5u64)
+    let b = std.bytes.Bytes.with_capacity(16u64)
+    b.push_u64_be(h)
+    b.push_u64_be(h2)
+    std.enc.hex_str(b.view_of())
+}
+
+priv fn parse_content_length(header_block: str) -> u64 {
+    let lines = header_block.split("\r\n")
+    for i in 0u64..lines.len() {
+        let low = std.text.ascii_lower_str(lines[i])
+        if low.starts_with("content-length:") {
+            let v = low[15u64..low.len()].trim()
+            return std.num.parse_u64(v) catch { _ => 0u64 }
+        }
+    }
+    0u64
+}
+
+priv fn header_value(header_block: str, want_lower: str) -> str {
+    let lines = header_block.split("\r\n")
+    for i in 0u64..lines.len() {
+        let ln = lines[i]
+        let colon = ln.find(":") catch { _ => std.u64.MAX }
+        if colon != std.u64.MAX {
+            let key = std.text.ascii_lower_str(ln[0u64..colon].trim())
+            if key == want_lower {
+                return ln[(colon + 1u64)..ln.len()].trim()
+            }
+        }
+    }
+    ""
+}
+
+priv fn query_param(target: str, key: str) -> str {
+    let qpos = target.find("?") catch { _ => std.u64.MAX }
+    if qpos == std.u64.MAX { return "" }
+    let q = target[(qpos + 1u64)..target.len()].clone()
+    let parts = q.split("&")
+    for i in 0u64..parts.len() {
+        let eq = parts[i].find("=") catch { _ => std.u64.MAX }
+        if eq != std.u64.MAX {
+            if parts[i][0u64..eq] == key {
+                return parts[i][(eq + 1u64)..parts[i].len()].clone()
+            }
+        }
+    }
+    ""
+}
+
+priv fn strip_query(target: str) -> str {
+    let qpos = target.find("?") catch { _ => target.len() }
+    target[0u64..qpos]
+}
+
+priv fn send_http(
+    fd: std.os.Fd,
+    status: str,
+    content_type: str,
+    body: str,
+    extra_hdr: str,
+) needs { std.sys.Net } fails { std.sys.IoError } {
+    let body_bytes = std.bytes.of_str(body)
+    let hdr = "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: ${body_bytes.len()}\r\nConnection: close\r\nCache-Control: no-store\r\n$extra_hdr\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(hdr).view_of())?
+    std.sys.Net.send(fd, body_bytes.view_of())?
+}
+
+priv fn read_http_request(fd: std.os.Fd) -> (str, str, str, str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(8192u64)
+    let max_bytes: u64 = 16u64 * 1024u64 * 1024u64
+    let header_end: u64 = std.u64.MAX
+    let need_total: u64 = 0u64
+
+    while buf.len() < max_bytes {
+        let got = std.sys.Net.recv_upto(fd, mut buf, 65536u64)?
+        if got == 0u64 { break }
+        let s = buf.to_str() catch { _ => "" }
+        if header_end == std.u64.MAX {
+            let pos = s.find("\r\n\r\n") catch { _ => std.u64.MAX }
+            if pos != std.u64.MAX {
+                header_end = pos + 4u64
+                let cl = parse_content_length(s[0u64..pos])
+                need_total = header_end + cl
+            }
+        }
+        if header_end != std.u64.MAX && buf.len() >= need_total {
+            break
+        }
+    }
+
+    let full = buf.to_str() catch { _ => "" }
+    if header_end == std.u64.MAX || header_end > full.len() {
+        return ("", "", "", "")
+    }
+    let hdr_block = full[0u64..(header_end - 4u64)].clone()
+    let body = full[header_end..full.len()].clone()
+    let lines = hdr_block.split("\r\n")
+    if lines.len() == 0u64 { return ("", "", "", "") }
+    let req_parts = lines[0u64].split(" ")
+    if req_parts.len() < 2u64 { return ("", "", "", "") }
+    (req_parts[0u64].clone(), req_parts[1u64].clone(), hdr_block.clone(), body)
+}
+
+pub fn apply_run_result(mut nb: Notebook, up_to: u64, res: RunResult) {
+    let lim = std.num.min(up_to + 1u64, nb.cells.len())
+    for i in 0u64..lim {
+        if nb.cells[i].kind != "code" { continue }
+        if !res.cached {
+            nb.cells[i].exec_count = nb.cells[i].exec_count + 1u64
+            nb.cells[i].elapsed_ms = res.cell_elapsed_ms[i]
+            let new_outs: Vec<CellOutput> = Vec.with_capacity<CellOutput>(res.cell_outputs[i].len())
+            for j in 0u64..res.cell_outputs[i].len() {
+                new_outs.push(CellOutput {
+                    kind: res.cell_outputs[i][j].kind.clone(),
+                    data: res.cell_outputs[i][j].data.clone(),
+                })
+            }
+            nb.cells[i].outputs = new_outs
+            if res.ok {
+                nb.cells[i].prefix_hash = res.prefix_hashes[i].clone()
+            } else {
+                nb.cells[i].prefix_hash = ""
+            }
+        }
+    }
+}
+
+pub fn serve_notebook(
+    nb_path: str,
+    port: u16,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let token = make_token()
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    let actual_port = std.sys.Net.local_port(listener)?
+    let work_dir = std.path.parent(nb_path) catch { _ => "." }
+
+    std.sys.Stdio.write_out("Blood-Book listening on:\n  http://127.0.0.1:$actual_port/?t=$token\n")?
+
+    while true {
+        let fd = std.sys.Net.accept(listener)?
+        let (method, target, hdrs, body) = read_http_request(fd) catch { _ => ("", "", "", "") }
+        let path = strip_query(target)
+        let q_tok = query_param(target, "t")
+        let h_tok = header_value(hdrs, "x-bbook-token")
+        let auth_ok = (q_tok == token) || (h_tok == token)
+
+        if path == "/api/health" {
+            send_http(fd, "200 OK", "application/json", "{\"ok\":true}", "") catch { _ => () }
+        } else if !auth_ok {
+            send_http(fd, "403 Forbidden", "text/plain; charset=utf-8", "Forbidden: open the tokenized URL printed by blood-book serve.", "") catch { _ => () }
+        } else if method == "GET" && path == "/" {
+            send_http(fd, "200 OK", "text/html; charset=utf-8", render_app_html(token), "") catch { _ => () }
+        } else if method == "GET" && path == "/api/notebook" {
+            let nb = load_notebook(nb_path) catch { _ => make_starter_notebook("Blood-Book") }
+            send_http(fd, "200 OK", "application/json", std.json.encode<Notebook>(nb), "") catch { _ => () }
+        } else if method == "POST" && path == "/api/save" {
+            let dec_ok = true
+            try {
+                let nb = std.json.decode<Notebook>(body)?
+                save_notebook(nb_path, nb)?
+            } catch {
+                _ => { dec_ok = false }
+            }
+            if dec_ok {
+                send_http(fd, "200 OK", "application/json", "{\"ok\":true}", "") catch { _ => () }
+            } else {
+                send_http(fd, "400 Bad Request", "application/json", "{\"ok\":false,\"err\":\"invalid notebook JSON\"}", "") catch { _ => () }
+            }
+        } else if method == "POST" && path == "/api/run" {
+            let handled = false
+            try {
+                let req = std.json.decode<RunRequest>(body)?
+                let nb = req.notebook
+                let target_idx = if nb.cells.len() == 0u64 { 0u64 } else { std.num.min(req.up_to, nb.cells.len() - 1u64) }
+                let res = execute_notebook(nb, target_idx, work_dir)?
+                let ok = res.ok
+                let cached = res.cached
+                let err_s = res.compile_or_run_err.clone()
+                apply_run_result(mut nb, target_idx, res)
+                save_notebook(nb_path, nb)?
+                let resp = RunResponse { ok, cached, err: err_s, notebook: nb }
+                send_http(fd, "200 OK", "application/json", std.json.encode<RunResponse>(resp), "")?
+                handled = true
+            } catch {
+                _ => ()
+            }
+            if !handled {
+                send_http(fd, "400 Bad Request", "application/json", "{\"ok\":false,\"err\":\"failed to run request\"}", "") catch { _ => () }
+            }
+        } else if method == "GET" && path == "/api/export" {
+            let fmt = query_param(target, "fmt")
+            let nb = load_notebook(nb_path) catch { _ => make_starter_notebook("Blood-Book") }
+            if fmt == "html" {
+                send_http(fd, "200 OK", "text/html; charset=utf-8", export_html(nb), "Content-Disposition: attachment; filename=\"notebook.html\"\r\n") catch { _ => () }
+            } else if fmt == "blood" {
+                send_http(fd, "200 OK", "text/plain; charset=utf-8", export_blood_script(nb), "Content-Disposition: attachment; filename=\"notebook.blood\"\r\n") catch { _ => () }
+            } else {
+                send_http(fd, "200 OK", "text/markdown; charset=utf-8", export_markdown(nb), "Content-Disposition: attachment; filename=\"notebook.md\"\r\n") catch { _ => () }
+            }
+        } else {
+            send_http(fd, "404 Not Found", "text/plain; charset=utf-8", "Not found", "") catch { _ => () }
+        }
+
+        std.sys.Net.shutdown_write(fd) catch { _ => () }
+        std.sys.Net.close_quiet(move fd)
+    }
+}

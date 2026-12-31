@@ -1,0 +1,5 @@
+Package {
+    name: "book"
+    version: "0.1.0"
+    entry: "book.main"
+}

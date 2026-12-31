@@ -1,0 +1,159 @@
+{
+  "name": "blood-book",
+  "displayName": "Blood-Book (.bbook Notebooks)",
+  "description": "Native Jupyter-style notebook support for Blood (.bbook files) — execute Blood cells, view inline SVG/PNG/table outputs, and export to Markdown, HTML, or .blood.",
+  "version": "0.1.3",
+  "publisher": "sourodip",
+  "license": "MIT",
+  "pricing": "Free",
+  "qna": "marketplace",
+  "markdown": "github",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0a0a0a",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sourodip-1/blood-book.git"
+  },
+  "homepage": "https://github.com/Sourodip-1/blood-book#readme",
+  "bugs": {
+    "url": "https://github.com/Sourodip-1/blood-book/issues"
+  },
+  "keywords": [
+    "blood",
+    "bbook",
+    "notebook",
+    "jupyter",
+    "ml",
+    "data-science",
+    "svg"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Notebooks",
+    "Programming Languages",
+    "Data Science"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "blood",
+        "aliases": ["Blood", "blood"],
+        "extensions": [".blood"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "blood-book-file",
+        "aliases": ["Blood-Book"],
+        "extensions": [".bbook"],
+        "icon": {
+          "light": "./images/icon.svg",
+          "dark": "./images/icon.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "blood",
+        "scopeName": "source.blood",
+        "path": "./syntaxes/blood.tmLanguage.json"
+      }
+    ],
+    "notebooks": [
+      {
+        "type": "blood-book",
+        "displayName": "Blood-Book",
+        "priority": "default",
+        "selector": [
+          {
+            "filenamePattern": "*.bbook"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "bloodBook.newNotebook",
+        "title": "New Notebook (.bbook)",
+        "category": "Blood-Book"
+      },
+      {
+        "command": "bloodBook.toggleRelease",
+        "title": "Toggle Release Native Mode",
+        "category": "Blood-Book"
+      },
+      {
+        "command": "bloodBook.exportMd",
+        "title": "Export to Markdown (.md)",
+        "category": "Blood-Book"
+      },
+      {
+        "command": "bloodBook.exportHtml",
+        "title": "Export to HTML (.html)",
+        "category": "Blood-Book"
+      },
+      {
+        "command": "bloodBook.exportBlood",
+        "title": "Export to Blood Script (.blood)",
+        "category": "Blood-Book"
+      },
+      {
+        "command": "bloodBook.openWebUi",
+        "title": "Open in Blood-Book Web UI",
+        "category": "Blood-Book"
+      }
+    ],
+    "menus": {
+      "notebook/toolbar": [
+        {
+          "command": "bloodBook.toggleRelease",
+          "when": "notebookType == 'blood-book'",
+          "group": "navigation@10"
+        },
+        {
+          "command": "bloodBook.exportMd",
+          "when": "notebookType == 'blood-book'",
+          "group": "navigation@11"
+        },
+        {
+          "command": "bloodBook.openWebUi",
+          "when": "notebookType == 'blood-book'",
+          "group": "navigation@12"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Blood-Book",
+      "properties": {
+        "bloodBook.binaryPath": {
+          "type": "string",
+          "default": "blood-book",
+          "description": "Path to the blood-book CLI executable. Falls back to ../blood-book relative to the notebook when not found on PATH."
+        },
+        "bloodBook.useCache": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reuse cached cell outputs when prefix hashes match."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "node ./test/roundtrip.mjs",
+    "package": "npx @vscode/vsce package --no-dependencies",
+    "publish:vscode": "npx @vscode/vsce publish --no-dependencies",
+    "publish:ovsx": "npx ovsx publish"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.7.0"
+  }
+}

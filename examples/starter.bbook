@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "title": "Starter Demo",
+  "release": false,
+  "extra_fails": [],
+  "deps": [],
+  "cells": [
+    {
+      "id": "c1",
+      "kind": "markdown",
+      "source": "# Starter Demo\n\nWelcome to **Blood-Book** — a compiled, zero-Python notebook for Blood.\n\nUse `Shift+Enter` or the Run button to execute cells. Rich outputs include `book_md`, `book_table`, `book_svg`, `book_png`, and `book_json`.",
+      "exec_count": 0,
+      "elapsed_ms": 0,
+      "prefix_hash": "",
+      "outputs": []
+    },
+    {
+      "id": "c2",
+      "kind": "code",
+      "source": "let xs: Vec<f64> = [1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64]\nlet total: f64 = 0.0f64\nfor v in xs.view_of() { total = total + v }\nstd.sys.Stdio.write_out(\"sum = $total\\n\")?\nbook_md(\"**Result:** computed sum of 5 numbers = `$total`\")?",
+      "exec_count": 4,
+      "elapsed_ms": 0,
+      "prefix_hash": "34854f34f9314fe0",
+      "outputs": [
+        {
+          "kind": "stdout",
+          "data": "sum = 15.0"
+        },
+        {
+          "kind": "md",
+          "data": "**Result:** computed sum of 5 numbers = `15.0`"
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "kind": "code",
+      "source": "let svg = \"<svg xmlns='http://www.w3.org/2000/svg' width='360' height='110' viewBox='0 0 360 110'><rect width='360' height='110' rx='8' fill='#0f172a'/><rect x='24' y='66' width='48' height='24' rx='4' fill='#e11d48'/><rect x='88' y='48' width='48' height='42' rx='4' fill='#f43f5e'/><rect x='152' y='34' width='48' height='56' rx='4' fill='#fb7185'/><rect x='216' y='20' width='48' height='70' rx='4' fill='#14b8a6'/><rect x='280' y='14' width='48' height='76' rx='4' fill='#2dd4bf'/><text x='24' y='103' fill='#94a3b8' font-size='10' font-family='monospace'>Blood-Book inline SVG output (zero Python)</text></svg>\"\nbook_svg(svg)?",
+      "exec_count": 4,
+      "elapsed_ms": 0,
+      "prefix_hash": "6f67056528b09c50",
+      "outputs": [
+        {
+          "kind": "svg",
+          "data": "<svg xmlns='http://www.w3.org/2000/svg' width='360' height='110' viewBox='0 0 360 110'><rect width='360' height='110' rx='8' fill='#0f172a'/><rect x='24' y='66' width='48' height='24' rx='4' fill='#e11d48'/><rect x='88' y='48' width='48' height='42' rx='4' fill='#f43f5e'/><rect x='152' y='34' width='48' height='56' rx='4' fill='#fb7185'/><rect x='216' y='20' width='48' height='70' rx='4' fill='#14b8a6'/><rect x='280' y='14' width='48' height='76' rx='4' fill='#2dd4bf'/><text x='24' y='103' fill='#94a3b8' font-size='10' font-family='monospace'>Blood-Book inline SVG output (zero Python)</text></svg>"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "title": "Hello ML in Blood-Book",
+  "release": true,
+  "extra_fails": [],
+  "deps": [
+    {
+      "name": "blood_sklearn",
+      "path": "",
+      "git_url": "https://github.com/Sourodip-1/blood-sklearn.git",
+      "git_tag": "471d23c323f6ee8b25455e3783c3e43f7e71f000",
+      "git_path": "blood_sklearn",
+      "allow_ffi": false
+    }
+  ],
+  "cells": [
+    {
+      "id": "m1",
+      "kind": "markdown",
+      "source": "# Hello ML in Blood-Book\n\nTrain a pure-Blood `LogisticRegression` classifier with `StandardScaler` inside a compiled `.bbook` notebook — zero Python, zero OpenBLAS, zero npm.",
+      "exec_count": 0,
+      "elapsed_ms": 0,
+      "prefix_hash": "",
+      "outputs": []
+    },
+    {
+      "id": "c1",
+      "kind": "code",
+      "source": "let (x, y) = blood_sklearn.make_classification(1000u64, 16u64, 10u64, 2u64, 2.0f64, 42u64)\nlet (x_tr, x_te, y_tr, y_te) = blood_sklearn.train_test_split_cls(x, y.view_of(), 0.2f64, 42u64)\nstd.sys.Stdio.write_out(\"train rows=${x_tr.rows}, test rows=${x_te.rows}, features=${x_tr.cols}\\n\")?",
+      "exec_count": 5,
+      "elapsed_ms": 0,
+      "prefix_hash": "f5ef607b1c5edbd1",
+      "outputs": [
+        {
+          "kind": "stdout",
+          "data": "train rows=800, test rows=200, features=16"
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "code",
+      "source": "let sc = blood_sklearn.StandardScaler.new()\nlet x_tr_s = sc.fit_transform(x_tr)\nlet x_te_s = sc.transform(x_te)\nlet lr = blood_sklearn.LogisticRegression.new(1.0f64, 200u64, 1e-4f64)\nlr.fit(x_tr_s, y_tr.view_of())\nlet preds = lr.predict(x_te_s)\nlet acc = blood_sklearn.accuracy_score(y_te.view_of(), preds.view_of())\nlet f1 = blood_sklearn.f1_macro_score(y_te.view_of(), preds.view_of())\nbook_table(\"{\\\"headers\\\":[\\\"Model\\\",\\\"Accuracy\\\",\\\"Macro F1\\\"],\\\"rows\\\":[[\\\"LogisticRegression\\\",\\\"$acc\\\",\\\"$f1\\\"]]}\")?",
+      "exec_count": 5,
+      "elapsed_ms": 0,
+      "prefix_hash": "4c8ba600d6f40732",
+      "outputs": [
+        {
+          "kind": "table",
+          "data": "{\"headers\":[\"Model\",\"Accuracy\",\"Macro F1\"],\"rows\":[[\"LogisticRegression\",\"1.0\",\"1.0\"]]}"
+        }
+      ]
+    }
+  ]
+}

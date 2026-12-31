@@ -1,0 +1,123 @@
+namespace book
+
+pub fn export_blood_script(nb: Notebook) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("namespace notebook\n\n")
+    out.push_str("// Exported from Blood-Book: ${nb.title}\n")
+    out.push_str("pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError")
+    for i in 0u64..nb.extra_fails.len() {
+        out.push_str(", ${nb.extra_fails[i]}")
+    }
+    for i in 0u64..nb.deps.len() {
+        if nb.deps[i].name == "blood_sklearn" { out.push_str(", blood_sklearn.SklearnError") }
+    }
+    out.push_str(" } {\n    provide { std.tasks.PoolTasks } {\n")
+    for i in 0u64..nb.cells.len() {
+        let c = nb.cells[i]
+        if c.kind == "markdown" {
+            out.push_str("\n        // --- Cell ${i + 1u64} (Markdown) ---\n")
+            let lines = c.source.split("\n")
+            for li in 0u64..lines.len() {
+                out.push_str("        // ${lines[li]}\n")
+            }
+        } else {
+            out.push_str("\n        // --- Cell ${i + 1u64} (Code) ---\n")
+            let lines = c.source.split("\n")
+            for li in 0u64..lines.len() {
+                out.push_str("        ${lines[li]}\n")
+            }
+        }
+    }
+    out.push_str("    }\n}\n")
+    out.to_str() catch { _ => "" }
+}
+
+pub fn export_markdown(nb: Notebook) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    for i in 0u64..nb.cells.len() {
+        let c = nb.cells[i]
+        if c.kind == "markdown" {
+            out.push_str(c.source)
+            out.push_str("\n\n")
+        } else {
+            out.push_str("```blood\n")
+            out.push_str(c.source)
+            out.push_str("\n```\n\n")
+            for j in 0u64..c.outputs.len() {
+                let o = c.outputs[j]
+                if o.kind == "stdout" {
+                    out.push_str("```text\n${o.data}\n```\n\n")
+                } else if o.kind == "md" {
+                    out.push_str("${o.data}\n\n")
+                } else if o.kind == "svg" {
+                    out.push_str("${o.data}\n\n")
+                } else if o.kind == "html" {
+                    out.push_str("${o.data}\n\n")
+                } else if o.kind == "png" {
+                    out.push_str("![cell ${i + 1u64} output](data:image/png;base64,${o.data})\n\n")
+                } else if o.kind == "json" || o.kind == "table" {
+                    out.push_str("```json\n${o.data}\n```\n\n")
+                } else if o.kind == "error" {
+                    out.push_str("> **Error:**\n> ```text\n> ${o.data.replace("\n", "\n> ")}\n> ```\n\n")
+                }
+            }
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn html_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn export_html(nb: Notebook) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    out.push_str("<title>${html_escape(nb.title)} — Blood-Book</title>")
+    out.push_str("<style>")
+    out.push_str(":root{color-scheme:light dark;--bg:light-dark(#fff,#000);--card:light-dark(#fafafa,#0a0a0a);--bd:light-dark(#ebebeb,#262626);--fg:light-dark(#171717,#ededed);--mut:light-dark(#666,#a1a1a1);--errbg:light-dark(#fff0f0,#1f0d0e);--errfg:light-dark(#e5484d,#ff6166)}")
+    out.push_str("*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 Inter,-apple-system,BlinkMacSystemFont,sans-serif}")
+    out.push_str("main{max-width:880px;margin:0 auto;padding:36px 20px}")
+    out.push_str("header{border-bottom:1px solid var(--bd);padding-bottom:14px;margin-bottom:24px;display:flex;justify-content:space-between;align-items:center}")
+    out.push_str("h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-0.03em}")
+    out.push_str(".badge{font:11.5px 'JetBrains Mono',ui-monospace,monospace;border:1px solid var(--bd);background:var(--card);color:var(--mut);padding:2px 8px;border-radius:4px}")
+    out.push_str(".cell{background:var(--card);border:1px solid var(--bd);border-radius:8px;margin-bottom:14px;overflow:hidden}")
+    out.push_str(".cell.md{background:transparent;border:none;padding:4px 2px;white-space:pre-wrap}")
+    out.push_str(".meta{font:11.5px 'JetBrains Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:var(--mut);padding:7px 12px;border-bottom:1px solid var(--bd);display:flex;justify-content:space-between}")
+    out.push_str("pre{margin:0;padding:12px 14px;background:var(--bg);overflow-x:auto;font:13px/1.55 'JetBrains Mono',ui-monospace,monospace}")
+    out.push_str(".out{padding:12px 14px;border-top:1px solid var(--bd);background:var(--bg)}")
+    out.push_str(".err{color:var(--errfg);background:var(--errbg);padding:10px 12px;border-radius:6px;white-space:pre-wrap;font:12.5px 'JetBrains Mono',ui-monospace,monospace}")
+    out.push_str(".svgbox svg{max-width:100%;height:auto;display:block;border-radius:6px}")
+    out.push_str("</style></head><body><main>")
+    out.push_str("<header><h1 style=\"margin:0;font-size:22px\">${html_escape(nb.title)}</h1><span class=\"badge\">Blood-Book</span></header>")
+    for i in 0u64..nb.cells.len() {
+        let c = nb.cells[i]
+        if c.kind == "markdown" {
+            out.push_str("<section class=\"cell md\">${html_escape(c.source)}</section>")
+        } else {
+            out.push_str("<section class=\"cell\"><div class=\"meta\"><span>In [${c.exec_count}]</span><span>${c.elapsed_ms} ms</span></div>")
+            out.push_str("<pre><code>${html_escape(c.source)}</code></pre>")
+            for j in 0u64..c.outputs.len() {
+                let o = c.outputs[j]
+                out.push_str("<div class=\"out\">")
+                if o.kind == "stdout" || o.kind == "json" || o.kind == "table" {
+                    out.push_str("<pre style=\"background:transparent;padding:0\">${html_escape(o.data)}</pre>")
+                } else if o.kind == "svg" {
+                    out.push_str("<div class=\"svgbox\">${o.data}</div>")
+                } else if o.kind == "html" {
+                    out.push_str(o.data)
+                } else if o.kind == "md" {
+                    out.push_str("<div style=\"white-space:pre-wrap\">${html_escape(o.data)}</div>")
+                } else if o.kind == "png" {
+                    out.push_str("<img style=\"max-width:100%\" src=\"data:image/png;base64,${o.data}\"/>")
+                } else if o.kind == "error" {
+                    out.push_str("<div class=\"err\">${html_escape(o.data)}</div>")
+                }
+                out.push_str("</div>")
+            }
+            out.push_str("</section>")
+        }
+    }
+    out.push_str("</main></body></html>\n")
+    out.to_str() catch { _ => "" }
+}

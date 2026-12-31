@@ -1,0 +1,552 @@
+namespace book
+
+// Line-to-cell mapping emitted while generating session main.blood
+pub struct LineMapEntry {
+    pub gen_line: u64,
+    pub cell_index: u64,
+    pub cell_line: u64,
+}
+
+pub struct GeneratedSession {
+    pub source: str,
+    pub line_map: Vec<LineMapEntry>,
+    pub package_manifest: str,
+    pub prefix_hash: str,
+}
+
+pub struct RunResult {
+    pub ok: bool,
+    pub cached: bool,
+    pub compile_or_run_err: str,
+    pub cell_outputs: Vec<Vec<CellOutput>>,
+    pub cell_elapsed_ms: Vec<u64>,
+    pub prefix_hashes: Vec<str>,
+}
+
+pub fn hash_prefix(nb: Notebook, up_to_cell: u64) -> str {
+    let h = std.hash.Xxh64.new(0xB100DB00u64)
+    let mode_tag = if nb.release { "rel" } else { "dev" }
+    h.update(std.bytes.of_str(mode_tag).view_of())
+    h.update(std.bytes.of_str("|deps:").view_of())
+    for i in 0u64..nb.deps.len() {
+        let d = nb.deps[i]
+        h.update(std.bytes.of_str("${d.name}:${d.path}:${d.git_url}:${d.git_tag}:${d.git_path};").view_of())
+    }
+    h.update(std.bytes.of_str("|fails:").view_of())
+    for i in 0u64..nb.extra_fails.len() {
+        h.update(std.bytes.of_str("${nb.extra_fails[i]};").view_of())
+    }
+    let lim = std.num.min(up_to_cell + 1u64, nb.cells.len())
+    for i in 0u64..lim {
+        let c = nb.cells[i]
+        if c.kind == "code" {
+            h.update(std.bytes.of_str("|c$i:").view_of())
+            h.update(std.bytes.of_str(c.source).view_of())
+        }
+    }
+    let v = h.finish()
+    let b = std.bytes.Bytes.with_capacity(8u64)
+    b.push_u64_be(v)
+    std.enc.hex_str(b.view_of())
+}
+
+priv fn is_sha40(s: str) -> bool {
+    if s.len() != 40u64 { return false }
+    let bs = std.bytes.of_str(s)
+    let v = bs.view_of()
+    for i in 0u64..40u64 {
+        let b = v[i]
+        let is_digit = b >= 48u8 && b <= 57u8
+        let is_lower = b >= 97u8 && b <= 102u8
+        let is_upper = b >= 65u8 && b <= 70u8
+        if !(is_digit || is_lower || is_upper) { return false }
+    }
+    true
+}
+
+pub fn build_session_manifest(nb: Notebook) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("Package {\n    name: \"bbook_session\"\n    entry: \"bbook_session.main\"\n")
+    if nb.deps.len() > 0u64 {
+        out.push_str("    deps: [\n")
+        for i in 0u64..nb.deps.len() {
+            let d = nb.deps[i]
+            out.push_str("        Dep { name: \"${d.name}\"")
+            if d.path.len() > 0u64 {
+                // Staged into .blood-book/deps/<name> as a sibling workspace member
+            } else if d.git_url.len() > 0u64 {
+                out.push_str(", source: .Git { url: \"${d.git_url}\"")
+                if d.git_tag.len() > 0u64 {
+                    if is_sha40(d.git_tag) {
+                        out.push_str(", rev: \"${d.git_tag}\"")
+                    } else {
+                        out.push_str(", tag: \"${d.git_tag}\"")
+                    }
+                }
+                if d.git_path.len() > 0u64 {
+                    out.push_str(", path: \"${d.git_path}\"")
+                }
+                out.push_str(" }")
+            }
+            if d.allow_ffi {
+                out.push_str(", allow_ffi: true")
+            }
+            out.push_str(" }\n")
+        }
+        out.push_str("    ]\n")
+    }
+    out.push_str("}\n")
+    out.to_str() catch { _ => "Package { name: \"bbook_session\" entry: \"bbook_session.main\" }\n" }
+}
+
+priv fn build_workspace_manifest(nb: Notebook) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("Workspace {\n    members: [\"session\"")
+    for i in 0u64..nb.deps.len() {
+        if nb.deps[i].path.len() > 0u64 {
+            out.push_str(", \"deps/${nb.deps[i].name}\"")
+        }
+    }
+    out.push_str("]\n}\n")
+    out.to_str() catch { _ => "Workspace { members: [\"session\"] }\n" }
+}
+
+priv fn copy_dep_dir(src_dir: str, dst_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dst_dir)?
+    let entries = std.sys.Fs.list(src_dir)?
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        let s_path = "$src_dir/${e.name}"
+        let d_path = "$dst_dir/${e.name}"
+        if e.kind == .Dir {
+            if e.name != ".blood" && e.name != ".git" {
+                copy_dep_dir(s_path, d_path)?
+            }
+        } else if e.name.ends_with(".blood") {
+            let _ = std.sys.Fs.copy_file(s_path, d_path)?
+        }
+    }
+}
+
+priv fn push_line(mut out: std.bytes.Bytes, line_no: u64, text: str) -> u64 {
+    out.push_str(text)
+    out.push_byte(10u8)
+    line_no + 1u64
+}
+
+pub fn generate_session(nb: Notebook, up_to_cell: u64, ckpt_dir: str) -> GeneratedSession {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    let line_map: Vec<LineMapEntry> = Vec.new<LineMapEntry>()
+    let line_no: u64 = 1u64
+
+    line_no = push_line(mut out, line_no, "namespace bbook_session")
+    line_no = push_line(mut out, line_no, "")
+    line_no = push_line(mut out, line_no, "priv fn book_emit(kind: str, body: str) needs { std.sys.Stdio } fails { std.sys.IoError } {")
+    line_no = push_line(mut out, line_no, "    std.sys.Stdio.write_out(\"\\n@@BBOOK_OUT:$$kind@@\\n\")?")
+    line_no = push_line(mut out, line_no, "    std.sys.Stdio.write_out(body)?")
+    line_no = push_line(mut out, line_no, "    std.sys.Stdio.write_out(\"\\n@@BBOOK_END@@\\n\")?")
+    line_no = push_line(mut out, line_no, "}")
+    line_no = push_line(mut out, line_no, "priv fn book_md(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { book_emit(\"md\", s)? }")
+    line_no = push_line(mut out, line_no, "priv fn book_svg(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { book_emit(\"svg\", s)? }")
+    line_no = push_line(mut out, line_no, "priv fn book_html(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { book_emit(\"html\", s)? }")
+    line_no = push_line(mut out, line_no, "priv fn book_json(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { book_emit(\"json\", s)? }")
+    line_no = push_line(mut out, line_no, "priv fn book_table(json_obj: str) needs { std.sys.Stdio } fails { std.sys.IoError } { book_emit(\"table\", json_obj)? }")
+    line_no = push_line(mut out, line_no, "priv fn book_png(path: str) needs { std.sys.Stdio } fails { std.sys.IoError } { book_emit(\"png_path\", path)? }")
+    line_no = push_line(mut out, line_no, "priv fn book_get_u64_le(v: [u8], off: u64) -> u64 {")
+    line_no = push_line(mut out, line_no, "    let acc: u64 = 0u64")
+    line_no = push_line(mut out, line_no, "    for b in 0u64..8u64 { acc = acc | (v[off + b].to_u64() << (b * 8u64)) }")
+    line_no = push_line(mut out, line_no, "    acc")
+    line_no = push_line(mut out, line_no, "}")
+    line_no = push_line(mut out, line_no, "priv fn book_ckpt_save_f64(name: str, vals: [f64]) needs { std.sys.Fs } fails { std.sys.IoError } {")
+    line_no = push_line(mut out, line_no, "    let b = std.bytes.Bytes.with_capacity(8u64 + vals.len() * 8u64)")
+    line_no = push_line(mut out, line_no, "    b.push_u64_le(vals.len())")
+    line_no = push_line(mut out, line_no, "    for i in 0u64..vals.len() { b.push_u64_le(std.f64.to_bits(vals[i])) }")
+    line_no = push_line(mut out, line_no, "    std.sys.Fs.write_atomic(\"$ckpt_dir/$$name.f64.bin\", b.view_of())?")
+    line_no = push_line(mut out, line_no, "}")
+    line_no = push_line(mut out, line_no, "priv fn book_ckpt_load_f64(name: str) -> Vec<f64> needs { std.sys.Fs } fails { std.sys.IoError } {")
+    line_no = push_line(mut out, line_no, "    let raw = std.sys.Fs.read(\"$ckpt_dir/$$name.f64.bin\")?")
+    line_no = push_line(mut out, line_no, "    let v = raw.view_of()")
+    line_no = push_line(mut out, line_no, "    let n = book_get_u64_le(v, 0u64)")
+    line_no = push_line(mut out, line_no, "    let out_v: Vec<f64> = Vec.with_capacity<f64>(n)")
+    line_no = push_line(mut out, line_no, "    for i in 0u64..n { out_v.push(std.f64.from_bits(book_get_u64_le(v, 8u64 + i * 8u64))) }")
+    line_no = push_line(mut out, line_no, "    out_v")
+    line_no = push_line(mut out, line_no, "}")
+    line_no = push_line(mut out, line_no, "priv fn book_ckpt_save_u64(name: str, vals: [u64]) needs { std.sys.Fs } fails { std.sys.IoError } {")
+    line_no = push_line(mut out, line_no, "    let b = std.bytes.Bytes.with_capacity(8u64 + vals.len() * 8u64)")
+    line_no = push_line(mut out, line_no, "    b.push_u64_le(vals.len())")
+    line_no = push_line(mut out, line_no, "    for i in 0u64..vals.len() { b.push_u64_le(vals[i]) }")
+    line_no = push_line(mut out, line_no, "    std.sys.Fs.write_atomic(\"$ckpt_dir/$$name.u64.bin\", b.view_of())?")
+    line_no = push_line(mut out, line_no, "}")
+    line_no = push_line(mut out, line_no, "priv fn book_ckpt_load_u64(name: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {")
+    line_no = push_line(mut out, line_no, "    let raw = std.sys.Fs.read(\"$ckpt_dir/$$name.u64.bin\")?")
+    line_no = push_line(mut out, line_no, "    let v = raw.view_of()")
+    line_no = push_line(mut out, line_no, "    let n = book_get_u64_le(v, 0u64)")
+    line_no = push_line(mut out, line_no, "    let out_v: Vec<u64> = Vec.with_capacity<u64>(n)")
+    line_no = push_line(mut out, line_no, "    for i in 0u64..n { out_v.push(book_get_u64_le(v, 8u64 + i * 8u64)) }")
+    line_no = push_line(mut out, line_no, "    out_v")
+    line_no = push_line(mut out, line_no, "}")
+    line_no = push_line(mut out, line_no, "")
+
+    // Build fails list for main (always std.sys.IoError, plus optional dep error types like blood_sklearn.SklearnError)
+    let fails_buf = std.bytes.Bytes.with_capacity(64u64)
+    fails_buf.push_str("std.sys.IoError")
+    for i in 0u64..nb.extra_fails.len() {
+        fails_buf.push_str(", ")
+        fails_buf.push_str(nb.extra_fails[i])
+    }
+    for i in 0u64..nb.deps.len() {
+        if nb.deps[i].name == "blood_sklearn" {
+            let has_sk = false
+            for j in 0u64..nb.extra_fails.len() {
+                if nb.extra_fails[j] == "blood_sklearn.SklearnError" { has_sk = true }
+            }
+            if !has_sk { fails_buf.push_str(", blood_sklearn.SklearnError") }
+        }
+    }
+    let fails_str = fails_buf.to_str() catch { _ => "std.sys.IoError" }
+
+    line_no = push_line(mut out, line_no, "pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { $fails_str } {")
+    line_no = push_line(mut out, line_no, "    provide { std.tasks.PoolTasks } {")
+
+    let lim = std.num.min(up_to_cell + 1u64, nb.cells.len())
+    for i in 0u64..lim {
+        let c = nb.cells[i]
+        if c.kind != "code" { continue }
+        line_no = push_line(mut out, line_no, "        std.sys.Stdio.write_out(\"\\n@@BBOOK_CELL_START:$i@@\\n\")?")
+        line_no = push_line(mut out, line_no, "        let __bb_t0_$i = std.perf.now_ns()")
+        let lines = c.source.split("\n")
+        for li in 0u64..lines.len() {
+            line_map.push(LineMapEntry { gen_line: line_no, cell_index: i, cell_line: li + 1u64 })
+            line_no = push_line(mut out, line_no, "        ${lines[li]}")
+        }
+        line_no = push_line(mut out, line_no, "        let __bb_t1_$i = std.perf.now_ns()")
+        line_no = push_line(mut out, line_no, "        let __bb_ms_$i = (__bb_t1_$i - __bb_t0_$i) / 1000000u64")
+        let end_line = "        std.sys.Stdio.write_out(\"\\n@@BBOOK_CELL_END:$i:$${__bb_ms_$i}@@\\n\")?"
+        line_no = push_line(mut out, line_no, end_line)
+    }
+
+    line_no = push_line(mut out, line_no, "    }")
+    line_no = push_line(mut out, line_no, "}")
+
+    let src = out.to_str() catch { _ => "" }
+    GeneratedSession {
+        source: src,
+        line_map,
+        package_manifest: build_session_manifest(nb),
+        prefix_hash: hash_prefix(nb, up_to_cell),
+    }
+}
+
+pub fn lookup_cell_line(line_map: [LineMapEntry], gen_line: u64) -> Option<(u64, u64)> {
+    for i in 0u64..line_map.len() {
+        let e = line_map[i]
+        if e.gen_line == gen_line {
+            return .Some((e.cell_index, e.cell_line))
+        }
+    }
+    .None
+}
+
+// Remap compiler errors referencing session/main.blood:LINE:COL back to Cell N, line M
+pub fn remap_diagnostics(raw_err: str, line_map: [LineMapEntry]) -> str {
+    let lines = raw_err.split("\n")
+    let out = std.bytes.Bytes.with_capacity(raw_err.len() + 64u64)
+    for i in 0u64..lines.len() {
+        let ln = lines[i]
+        let mapped = false
+        let marker = ln.find("main.blood:") catch { _ => std.u64.MAX }
+        if marker != std.u64.MAX {
+            let after = ln[(marker + 11u64)..ln.len()]
+            let colon = after.find(":") catch { _ => after.len() }
+            let num_s = after[0u64..colon]
+            let gen_ln = std.num.parse_u64(num_s) catch { _ => 0u64 }
+            if gen_ln > 0u64 {
+                if lookup_cell_line(line_map, gen_ln) is .Some((ci, cl)) {
+                    out.push_str("[Cell ${ci + 1u64}, line $cl] ")
+                    out.push_str(ln)
+                    out.push_byte(10u8)
+                    mapped = true
+                }
+            }
+        }
+        if !mapped {
+            out.push_str(ln)
+            out.push_byte(10u8)
+        }
+    }
+    out.to_str() catch { _ => raw_err }
+}
+
+// Parse @@BBOOK_CELL_START / @@BBOOK_OUT / @@BBOOK_END / @@BBOOK_CELL_END markers from stdout
+pub fn parse_run_stdout(
+    stdout: str,
+    n_cells: u64,
+) -> (Vec<Vec<CellOutput>>, Vec<u64>) needs { std.sys.Fs } {
+    let outs: Vec<Vec<CellOutput>> = Vec.with_capacity<Vec<CellOutput>>(n_cells)
+    let elapsed: Vec<u64> = Vec.filled<u64>(n_cells, 0u64)
+    for i in 0u64..n_cells { outs.push(Vec.new<CellOutput>()) }
+
+    let lines = stdout.split("\n")
+    let cur_cell: i64 = -1i64
+    let plain = std.bytes.Bytes.new()
+    let in_rich = false
+    let rich_kind = ""
+    let rich_buf = std.bytes.Bytes.new()
+
+    for li in 0u64..lines.len() {
+        let ln = lines[li]
+        if in_rich {
+            if ln == "@@BBOOK_END@@" {
+                let body = rich_buf.to_str() catch { _ => "" }
+                if cur_cell >= 0i64 && cur_cell.to_u64() < n_cells {
+                    if rich_kind == "png_path" {
+                        let p = body.trim()
+                        let raw_res = std.sys.Fs.read(p) catch { _ => Vec.new<u8>() }
+                        if raw_res.len() > 0u64 {
+                            let b64 = std.enc.base64_str(raw_res.view_of(), std.enc.Base64.Standard)
+                            outs[cur_cell.to_u64()].push(CellOutput { kind: "png", data: b64 })
+                        } else {
+                            outs[cur_cell.to_u64()].push(CellOutput { kind: "error", data: "Could not read PNG: $p" })
+                        }
+                    } else {
+                        outs[cur_cell.to_u64()].push(CellOutput { kind: rich_kind.clone(), data: body })
+                    }
+                }
+                rich_buf.clear()
+                in_rich = false
+                rich_kind = ""
+            } else {
+                if rich_buf.len() > 0u64 { rich_buf.push_byte(10u8) }
+                rich_buf.push_str(ln)
+            }
+            continue
+        }
+
+        if ln.starts_with("@@BBOOK_CELL_START:") && ln.ends_with("@@") {
+            let idx_s = ln[19u64..(ln.len() - 2u64)]
+            let idx = std.num.parse_u64(idx_s) catch { _ => std.u64.MAX }
+            if idx < n_cells { cur_cell = idx.to_i64() }
+            plain.clear()
+            continue
+        }
+        if ln.starts_with("@@BBOOK_CELL_END:") && ln.ends_with("@@") {
+            if cur_cell >= 0i64 && cur_cell.to_u64() < n_cells {
+                let txt = plain.to_str() catch { _ => "" }
+                let trimmed = txt.trim()
+                if trimmed.len() > 0u64 {
+                    outs[cur_cell.to_u64()].push(CellOutput { kind: "stdout", data: trimmed })
+                }
+            }
+            plain.clear()
+            let inner = ln[17u64..(ln.len() - 2u64)].clone()
+            let parts = inner.split(":")
+            if parts.len() == 2u64 {
+                let idx = std.num.parse_u64(parts[0u64]) catch { _ => std.u64.MAX }
+                let ms = std.num.parse_u64(parts[1u64]) catch { _ => 0u64 }
+                if idx < n_cells { elapsed[idx] = ms }
+            }
+            cur_cell = -1i64
+            continue
+        }
+        if ln.starts_with("@@BBOOK_OUT:") && ln.ends_with("@@") {
+            if cur_cell >= 0i64 && cur_cell.to_u64() < n_cells {
+                let txt = plain.to_str() catch { _ => "" }
+                let trimmed = txt.trim()
+                if trimmed.len() > 0u64 {
+                    outs[cur_cell.to_u64()].push(CellOutput { kind: "stdout", data: trimmed })
+                }
+                plain.clear()
+                rich_kind = ln[12u64..(ln.len() - 2u64)]
+                rich_buf.clear()
+                in_rich = true
+            }
+            continue
+        }
+        if cur_cell >= 0i64 {
+            if plain.len() > 0u64 { plain.push_byte(10u8) }
+            plain.push_str(ln)
+        }
+    }
+    (outs, elapsed)
+}
+
+priv fn find_blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOOD_BIN") is .Some(b) {
+        if b.len() > 0u64 { return b }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let p = "$home/.blood/bin/blood"
+        if (std.sys.Fs.exists(p) catch { _ => false }) { return p }
+    }
+    "blood"
+}
+
+pub fn execute_notebook(
+    nb: Notebook,
+    up_to_cell: u64,
+    work_dir: str,
+) -> RunResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let bb_dir = "$work_dir/.blood-book"
+    let sess_dir = "$bb_dir/session"
+    let ckpt_dir = "$bb_dir/ckpt"
+    std.sys.Fs.make_dir_all(sess_dir)?
+    std.sys.Fs.make_dir_all(ckpt_dir)?
+
+    let lim = std.num.min(up_to_cell + 1u64, nb.cells.len())
+    let hashes: Vec<str> = Vec.with_capacity<str>(nb.cells.len())
+    for i in 0u64..nb.cells.len() {
+        hashes.push(hash_prefix(nb, i))
+    }
+
+    // Check if all code cells <= up_to_cell already match cached prefix_hash and have outputs
+    let all_cached = true
+    for i in 0u64..lim {
+        let c = nb.cells[i]
+        if c.kind == "code" {
+            if c.prefix_hash != hashes[i] || c.exec_count == 0u64 {
+                all_cached = false
+            }
+        }
+    }
+    if all_cached {
+        let cached_outs: Vec<Vec<CellOutput>> = Vec.with_capacity<Vec<CellOutput>>(nb.cells.len())
+        let cached_ms: Vec<u64> = Vec.with_capacity<u64>(nb.cells.len())
+        for i in 0u64..nb.cells.len() {
+            let cs: Vec<CellOutput> = Vec.with_capacity<CellOutput>(nb.cells[i].outputs.len())
+            for j in 0u64..nb.cells[i].outputs.len() {
+                cs.push(CellOutput { kind: nb.cells[i].outputs[j].kind.clone(), data: nb.cells[i].outputs[j].data.clone() })
+            }
+            cached_outs.push(cs)
+            cached_ms.push(nb.cells[i].elapsed_ms)
+        }
+        return RunResult {
+            ok: true,
+            cached: true,
+            compile_or_run_err: "",
+            cell_outputs: cached_outs,
+            cell_elapsed_ms: cached_ms,
+            prefix_hashes: hashes,
+        }
+    }
+
+    // Stage local path deps into .blood-book/deps/<name> and emit workspace.blood
+    let ws_manifest = build_workspace_manifest(nb)
+    std.sys.Fs.write_atomic("$bb_dir/workspace.blood", std.bytes.of_str(ws_manifest).view_of())?
+    for i in 0u64..nb.deps.len() {
+        let d = nb.deps[i]
+        if d.path.len() > 0u64 {
+            copy_dep_dir(d.path, "$bb_dir/deps/${d.name}")?
+        }
+    }
+
+    let gen = generate_session(nb, up_to_cell, ckpt_dir)
+    std.sys.Fs.write_atomic("$sess_dir/package.blood", std.bytes.of_str(gen.package_manifest).view_of())?
+    std.sys.Fs.write_atomic("$sess_dir/main.blood", std.bytes.of_str(gen.source).view_of())?
+
+    let blood_bin = find_blood_bin()
+    let has_git_dep = false
+    for i in 0u64..nb.deps.len() {
+        if nb.deps[i].path.len() == 0u64 && nb.deps[i].git_url.len() > 0u64 {
+            has_git_dep = true
+        }
+    }
+    if has_git_dep {
+        let lock_cmd = std.sys.command(blood_bin)
+        lock_cmd.cwd = bb_dir.clone()
+        lock_cmd.args.push("pkg")
+        lock_cmd.args.push("lock")
+        lock_cmd.timeout_ns = 120_000_000_000u64
+        let lock_ok = true
+        let lock_err = ""
+        try {
+            let _ = std.sys.Process.run(lock_cmd)?
+        } catch {
+            std.sys.Nonzero { output } => {
+                lock_ok = false
+                lock_err = if output.stderr.len() > 0u64 { output.stderr } else { output.stdout }
+            }
+            _ => ?
+        }
+        if !lock_ok {
+            let empty_outs: Vec<Vec<CellOutput>> = Vec.with_capacity<Vec<CellOutput>>(nb.cells.len())
+            let empty_ms: Vec<u64> = Vec.with_capacity<u64>(nb.cells.len())
+            for i in 0u64..nb.cells.len() {
+                empty_outs.push(Vec.new<CellOutput>())
+                empty_ms.push(0u64)
+            }
+            if lim > 0u64 {
+                empty_outs[lim - 1u64].push(CellOutput { kind: "error", data: lock_err.clone() })
+            }
+            return RunResult {
+                ok: false,
+                cached: false,
+                compile_or_run_err: lock_err,
+                cell_outputs: empty_outs,
+                cell_elapsed_ms: empty_ms,
+                prefix_hashes: hashes,
+            }
+        }
+    }
+
+    let cmd = std.sys.command(blood_bin)
+    cmd.cwd = bb_dir
+    cmd.args.push("run")
+    cmd.args.push("bbook_session.main")
+    if nb.release {
+        cmd.args.push("--release")
+        // Pass native CPU tuning through env
+        let env_list: Vec<str> = Vec.new<str>()
+        if std.sys.Env.var("PATH") is .Some(p) { env_list.push("PATH=$p") }
+        if std.sys.Env.var("HOME") is .Some(h) { env_list.push("HOME=$h") }
+        env_list.push("BLOOD_CPU=native")
+        cmd.env = .Some(env_list)
+    }
+    cmd.timeout_ns = 180_000_000_000u64
+
+    let run_stdout = ""
+    let run_stderr = ""
+    let ok = true
+    try {
+        let out = std.sys.Process.run(cmd)?
+        run_stdout = out.stdout
+        run_stderr = out.stderr
+    } catch {
+        std.sys.Nonzero { output } => {
+            ok = false
+            run_stdout = output.stdout
+            run_stderr = output.stderr
+        }
+        _ => ?
+    }
+
+    let (parsed_outs, elapsed) = parse_run_stdout(run_stdout, nb.cells.len())
+    let err_mapped = if !ok {
+        let combined = if run_stderr.len() > 0u64 { run_stderr } else { run_stdout }
+        remap_diagnostics(combined, gen.line_map.view_of())
+    } else {
+        ""
+    }
+    if !ok && lim > 0u64 {
+        let target_cell = lim - 1u64
+        // Try finding first cell mentioned in mapped diagnostics
+        let mark = err_mapped.find("[Cell ") catch { _ => std.u64.MAX }
+        if mark != std.u64.MAX {
+            let rest = err_mapped[(mark + 6u64)..err_mapped.len()]
+            let comma = rest.find(",") catch { _ => rest.len() }
+            let cid = std.num.parse_u64(rest[0u64..comma]) catch { _ => 0u64 }
+            if cid >= 1u64 && (cid - 1u64) < nb.cells.len() {
+                target_cell = cid - 1u64
+            }
+        }
+        parsed_outs[target_cell].push(CellOutput { kind: "error", data: err_mapped.clone() })
+    }
+
+    RunResult {
+        ok,
+        cached: false,
+        compile_or_run_err: err_mapped,
+        cell_outputs: parsed_outs,
+        cell_elapsed_ms: elapsed,
+        prefix_hashes: hashes,
+    }
+}

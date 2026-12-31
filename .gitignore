@@ -1,0 +1,8 @@
+/blood-book
+.blood-book/
+**/.blood-book/
+.blood/
+.blood-cache/
+vscode-blood-book/node_modules/
+vscode-blood-book/out/
+vscode-blood-book/*.vsix

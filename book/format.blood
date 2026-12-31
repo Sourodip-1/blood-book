@@ -1,0 +1,97 @@
+namespace book
+
+@derive(std.Json, std.Eq)
+pub struct BookDep {
+    pub name: str,
+    pub path: str = "",
+    pub git_url: str = "",
+    pub git_tag: str = "",
+    pub git_path: str = "",
+    pub allow_ffi: bool = false,
+}
+
+@derive(std.Json)
+pub struct CellOutput {
+    pub kind: str, // "stdout", "stderr", "md", "svg", "html", "png", "table", "json", "error"
+    pub data: str,
+}
+
+@derive(std.Json)
+pub struct Cell {
+    pub id: str,
+    pub kind: str, // "code" | "markdown"
+    pub source: str,
+    pub exec_count: u64 = 0u64,
+    pub elapsed_ms: u64 = 0u64,
+    pub prefix_hash: str = "",
+    pub outputs: Vec<CellOutput> = Vec.new<CellOutput>(),
+}
+
+@derive(std.Json)
+pub struct Notebook {
+    pub version: u64 = 1u64,
+    pub title: str = "Untitled Blood-Book",
+    pub release: bool = false,
+    pub extra_fails: Vec<str> = Vec.new<str>(),
+    pub deps: Vec<BookDep> = Vec.new<BookDep>(),
+    pub cells: Vec<Cell> = Vec.new<Cell>(),
+}
+
+pub fn make_cell(id: str, kind: str, source: str) -> Cell {
+    Cell {
+        id: id.clone(),
+        kind: kind.clone(),
+        source: source.clone(),
+        exec_count: 0u64,
+        elapsed_ms: 0u64,
+        prefix_hash: "",
+        outputs: Vec.new<CellOutput>(),
+    }
+}
+
+pub fn make_starter_notebook(title: str) -> Notebook {
+    let deps: Vec<BookDep> = Vec.new<BookDep>()
+    let cells: Vec<Cell> = Vec.new<Cell>()
+    cells.push(make_cell(
+        "c1",
+        "markdown",
+        "# $title\n\nWelcome to **Blood-Book** — a compiled, zero-Python notebook for Blood.\n\nUse `Shift+Enter` or the Run button to execute cells. Rich outputs include `book_md`, `book_table`, `book_svg`, `book_png`, and `book_json`.",
+    ))
+    cells.push(make_cell(
+        "c2",
+        "code",
+        "let xs: Vec<f64> = [1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64]\nlet total: f64 = 0.0f64\nfor v in xs.view_of() { total = total + v }\nstd.sys.Stdio.write_out(\"sum = $$total\\n\")?\nbook_md(\"**Result:** computed sum of 5 numbers = `$$total`\")?",
+    ))
+    cells.push(make_cell(
+        "c3",
+        "code",
+        "let svg = \"<svg xmlns='http://www.w3.org/2000/svg' width='360' height='110' viewBox='0 0 360 110'><rect width='360' height='110' rx='8' fill='#0f172a'/><rect x='24' y='66' width='48' height='24' rx='4' fill='#e11d48'/><rect x='88' y='48' width='48' height='42' rx='4' fill='#f43f5e'/><rect x='152' y='34' width='48' height='56' rx='4' fill='#fb7185'/><rect x='216' y='20' width='48' height='70' rx='4' fill='#14b8a6'/><rect x='280' y='14' width='48' height='76' rx='4' fill='#2dd4bf'/><text x='24' y='103' fill='#94a3b8' font-size='10' font-family='monospace'>Blood-Book inline SVG output (zero Python)</text></svg>\"\nbook_svg(svg)?",
+    ))
+    Notebook {
+        version: 1u64,
+        title: title.clone(),
+        release: false,
+        extra_fails: Vec.new<str>(),
+        deps,
+        cells,
+    }
+}
+
+pub fn load_notebook(path: str) -> Notebook needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text(path)?
+    std.json.decode<Notebook>(raw)?
+}
+
+pub fn save_notebook(path: str, nb: Notebook) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let raw = std.json.encode<Notebook>(nb)
+    let pretty = std.json.format_pretty(raw)?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(pretty).view_of())?
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+    out.push_byte(34u8)
+    out.to_str() catch { _ => "\"\"" }
+}

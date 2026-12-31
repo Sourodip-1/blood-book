@@ -1,0 +1,51 @@
+namespace book
+
+test "notebook json roundtrip and hash stability" {
+    let nb = make_starter_notebook("Roundtrip Demo")
+    let raw = std.json.encode<Notebook>(nb)
+    let back = std.json.decode<Notebook>(raw) catch { _ => { assert false; return } }
+    assert back.title == "Roundtrip Demo"
+    assert back.cells.len() == 3u64
+    let h1 = hash_prefix(back, 2u64)
+    let h2 = hash_prefix(back, 2u64)
+    assert h1 == h2
+    assert h1.len() == 16u64
+    back.cells[1u64].source = "let x = 99u64"
+    let h3 = hash_prefix(back, 2u64)
+    assert h3 != h1
+}
+
+test "session codegen and diagnostic line remap" {
+    let nb = make_starter_notebook("Diag Demo")
+    let gen = generate_session(nb, 2u64, "/tmp/ckpt")
+    assert gen.source.contains("book_svg")
+    assert gen.source.contains("PoolTasks")
+    assert gen.line_map.len() > 0u64
+    let first = gen.line_map[0u64]
+    let fake_err = "error: main.blood:${first.gen_line}:5: bad type"
+    let remapped = remap_diagnostics(fake_err, gen.line_map.view_of())
+    assert remapped.contains("[Cell 2, line 1]")
+}
+
+test "rich output marker parsing" {
+    provide { std.sys.Fs.Empty } {
+        let sample = "@@BBOOK_CELL_START:0@@\nhello world\n@@BBOOK_OUT:svg@@\n<svg></svg>\n@@BBOOK_END@@\n@@BBOOK_CELL_END:0:12@@\n"
+        let (outs, elapsed) = parse_run_stdout(sample, 2u64)
+        assert elapsed[0u64] == 12u64
+        assert outs[0u64].len() == 2u64
+        assert outs[0u64][0u64].kind == "stdout"
+        assert outs[0u64][0u64].data == "hello world"
+        assert outs[0u64][1u64].kind == "svg"
+        assert outs[0u64][1u64].data == "<svg></svg>"
+    }
+}
+
+test "exports produce valid markdown html and blood script" {
+    let nb = make_starter_notebook("Export Test")
+    let md = export_markdown(nb)
+    let html = export_html(nb)
+    let bl = export_blood_script(nb)
+    assert md.contains("```blood")
+    assert html.contains("<!DOCTYPE html>")
+    assert bl.contains("pub fn main()")
+}
